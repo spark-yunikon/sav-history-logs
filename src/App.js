@@ -10,17 +10,17 @@ import {
   FileText,
   Filter,
   Database,
+  Info,
 } from "lucide-react";
-import * as XLSX from "xlsx";
 
-export default function WorkflowAutomationApp() {
+export default function ProductChangeTracker() {
   const [newLogFile, setNewLogFile] = useState(null);
   const [existingLogFile, setExistingLogFile] = useState(null);
   const [processing, setProcessing] = useState(false);
   const [status, setStatus] = useState("");
   const [filteredData, setFilteredData] = useState([]);
   const [error, setError] = useState("");
-  const [stats, setStats] = useState({ total: 0, existing: 0, new: 0 });
+  const [stats, setStats] = useState({ total: 0, filtered: 0, new: 0 });
   const [googleScriptUrl, setGoogleScriptUrl] = useState("");
   const [sending, setSending] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
@@ -32,7 +32,7 @@ export default function WorkflowAutomationApp() {
     setError("");
     setStatus("");
     setFilteredData([]);
-    setStats({ total: 0, existing: 0, new: 0 });
+    setStats({ total: 0, filtered: 0, new: 0 });
   };
 
   const handleExistingLogUpload = async (e) => {
@@ -42,145 +42,156 @@ export default function WorkflowAutomationApp() {
     setError("");
     setStatus("");
     setFilteredData([]);
-    setStats({ total: 0, existing: 0, new: 0 });
+    setStats({ total: 0, filtered: 0, new: 0 });
   };
 
   const processWorkflow = async () => {
     if (!newLogFile) {
-      setError("Please upload a new log file first.");
+      setError("Please upload the latest 3-month log file.");
       return;
     }
     setProcessing(true);
-    setStatus("Reading files...");
+    setStatus("Reading log file(s)...");
     setError("");
 
     try {
-      setStatus("Reading new log file...");
-      const newArrayBuffer = await newLogFile.arrayBuffer();
-      const newWorkbook = XLSX.read(newArrayBuffer, {
-        type: "array",
-        codepage: 65001,
-      });
-      const newSheet = newWorkbook.Sheets[newWorkbook.SheetNames[0]];
-      const newDataArray = XLSX.utils.sheet_to_json(newSheet, {
-        header: 1,
-        defval: "",
-      });
-      const newHeaders = newDataArray[0];
-      const newDataRows = newDataArray.slice(1);
-      setStatus(`Found ${newDataRows.length} new logs. Filtering...`);
+      const newHtmlText = await newLogFile.text();
+      setStatus("Extracting product changes from latest log...");
 
-      const newFiltered = [];
-      const columnsToExtract = [0, 5, 7, 8, 10, 11];
-      // const columnsToExtract = [0, 5, 7, 8, 9, 10, 11];
-      const customHeaders = [
-        "Date (UTC)",
-        "Message Key",
-        "User Login",
-        "User Roles",
-        // "Header Message",
-        "Details",
-        "Occasions",
-      ];
+      const newEntries = extractProductUpdates(newHtmlText);
 
-      for (let i = 0; i < newDataRows.length; i++) {
-        const row = newDataRows[i];
-        const columnH = String(row[7] || "").trim();
-        const columnK = String(row[10] || "").toLowerCase();
-        const isCorrectUser =
-          columnH === "MHeiniger" || columnH === "IHeiniger";
-        const isProductUpdate = columnK.includes("updated product");
+      setStatus(
+        `Found ${newEntries.length} product updates. Filtering for title/image/description changes...`
+      );
 
-        if (isCorrectUser && isProductUpdate) {
-          const rowObj = {};
-          columnsToExtract.forEach((colIdx, i) => {
-            let value = row[colIdx] || "";
-            if (colIdx === 0 && typeof value === "number") {
-              const excelEpoch = new Date(1899, 11, 30);
-              const date = new Date(excelEpoch.getTime() + value * 86400000);
-              value =
-                date.toISOString().split("T")[0] +
-                " " +
-                date.toTimeString().split(" ")[0];
-            }
-            rowObj[customHeaders[i]] = String(value).trim();
+      const filteredChanges = [];
+      newEntries.forEach((entry) => {
+        // Convert date format: "14. November 2025" → "2025-11-14"
+        const convertDate = (dateStr) => {
+          const months = {
+            January: "01",
+            February: "02",
+            March: "03",
+            April: "04",
+            May: "05",
+            June: "06",
+            July: "07",
+            August: "08",
+            September: "09",
+            October: "10",
+            November: "11",
+            December: "12",
+          };
+          const parts = dateStr.split(" ");
+          const day = parts[0].replace(".", "").padStart(2, "0");
+          const month = months[parts[1]];
+          const year = parts[2];
+          return `${year}-${month}-${day}`;
+        };
+
+        const dateOnly = convertDate(entry.date.split(" - ")[0]);
+
+        if (entry.titleChange) {
+          filteredChanges.push({
+            Date: dateOnly,
+            "Product Name": entry.productName,
+            "Change Type": "Title",
+            Before: entry.titleChange.before || "",
+            After: entry.titleChange.after || "",
+            "Edit URL": entry.editUrl || "",
+            "Reviewed?": "",
+            _key: `${entry.productName}|Title|${entry.date}`,
           });
-          newFiltered.push(rowObj);
         }
-      }
 
-      let finalFiltered = newFiltered;
-      let existingCount = 0;
+        if (entry.imageChange) {
+          filteredChanges.push({
+            Date: dateOnly,
+            "Product Name": entry.productName,
+            "Change Type": "Image",
+            Before: entry.imageChange.before || "",
+            After: entry.imageChange.after || "",
+            "Edit URL": entry.editUrl || "",
+            "Reviewed?": "",
+            _key: `${entry.productName}|Image|${entry.date}`,
+          });
+        }
+
+        if (entry.descriptionChange) {
+          filteredChanges.push({
+            Date: dateOnly,
+            "Product Name": entry.productName,
+            "Change Type": "Description",
+            Before: entry.descriptionChange.before || "",
+            After: entry.descriptionChange.after || "",
+            "Edit URL": entry.editUrl || "",
+            "Reviewed?": "",
+            _key: `${entry.productName}|Description|${entry.date}`,
+          });
+        }
+      });
+
+      let finalChanges = filteredChanges;
+      let duplicateCount = 0;
 
       if (existingLogFile) {
-        setStatus("Comparing with existing logs...");
-        const existingArrayBuffer = await existingLogFile.arrayBuffer();
-        const existingWorkbook = XLSX.read(existingArrayBuffer, {
-          type: "array",
-          codepage: 65001,
-        });
-        const existingSheet =
-          existingWorkbook.Sheets[existingWorkbook.SheetNames[0]];
-        const existingDataArray = XLSX.utils.sheet_to_json(existingSheet, {
-          header: 1,
-          defval: "",
-        });
-        const existingDataRows = existingDataArray.slice(1);
-        const existingLogs = new Set();
+        setStatus("Comparing with previous log to remove duplicates...");
+        const oldHtmlText = await existingLogFile.text();
+        const oldEntries = extractProductUpdates(oldHtmlText);
 
-        for (let i = 0; i < existingDataRows.length; i++) {
-          const row = existingDataRows[i];
-          let timestamp = row[0] || "";
-          if (typeof timestamp === "number") {
-            const excelEpoch = new Date(1899, 11, 30);
-            const date = new Date(excelEpoch.getTime() + timestamp * 86400000);
-            timestamp =
-              date.toISOString().split("T")[0] +
-              " " +
-              date.toTimeString().split(" ")[0];
+        const existingKeys = new Set();
+        oldEntries.forEach((entry) => {
+          if (entry.titleChange) {
+            existingKeys.add(`${entry.productName}|Title|${entry.date}`);
           }
-          timestamp = String(timestamp).trim();
-          const action = String(row[10] || "").trim();
-          const identifier = `${timestamp}|${action}`;
-          existingLogs.add(identifier);
-        }
+          if (entry.imageChange) {
+            existingKeys.add(`${entry.productName}|Image|${entry.date}`);
+          }
+          if (entry.descriptionChange) {
+            existingKeys.add(`${entry.productName}|Description|${entry.date}`);
+          }
+        });
 
-        finalFiltered = newFiltered.filter((row) => {
-          const timestamp = String(row["Date (UTC)"] || "").trim();
-          const action = String(row["Details"] || "").trim();
-          const identifier = `${timestamp}|${action}`;
-          const exists = existingLogs.has(identifier);
-          if (exists) existingCount++;
-          return !exists;
+        finalChanges = filteredChanges.filter((change) => {
+          const isDuplicate = existingKeys.has(change._key);
+          if (isDuplicate) duplicateCount++;
+          return !isDuplicate;
         });
 
         setStats({
-          total: newFiltered.length,
-          existing: existingCount,
-          new: finalFiltered.length,
+          total: newEntries.length,
+          filtered: filteredChanges.length,
+          new: finalChanges.length,
         });
+
         setStatus(
-          `Comparison complete: ${existingCount} existing logs found, ${finalFiltered.length} new logs detected.`
+          `Found ${finalChanges.length} new changes (${duplicateCount} duplicates removed)`
         );
       } else {
         setStats({
-          total: newFiltered.length,
-          existing: 0,
-          new: newFiltered.length,
+          total: newEntries.length,
+          filtered: filteredChanges.length,
+          new: filteredChanges.length,
         });
         setStatus(
-          `Filtering complete: Found ${finalFiltered.length} new product updates.`
+          `Found ${finalChanges.length} product changes ready to sync!`
         );
       }
 
-      setFilteredData(finalFiltered);
-      if (finalFiltered.length === 0 && newFiltered.length === 0) {
+      const displayChanges = finalChanges.map((change) => {
+        const { _key, ...rest } = change;
+        return rest;
+      });
+
+      setFilteredData(displayChanges);
+
+      if (displayChanges.length === 0 && filteredChanges.length === 0) {
         setError(
-          'No matching data found. Please verify that column H contains "MHeiniger" or "IHeiniger" and column K contains "Updated product".'
+          "No title, image, or description changes found in the log file."
         );
-      } else if (finalFiltered.length === 0 && newFiltered.length > 0) {
+      } else if (displayChanges.length === 0 && filteredChanges.length > 0) {
         setError(
-          "All logs already exist in the current spreadsheet. No new logs to add."
+          "All changes already exist in the previous log. No new changes to add."
         );
       }
     } catch (err) {
@@ -189,6 +200,183 @@ export default function WorkflowAutomationApp() {
     } finally {
       setProcessing(false);
     }
+  };
+
+  const extractProductUpdates = (htmlText) => {
+    const entries = [];
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(htmlText, "text/html");
+    const logItems = doc.querySelectorAll("li");
+
+    logItems.forEach((li) => {
+      // Extract user name
+      const userNameElement = li.querySelector(
+        ".SimpleHistoryLogitem__headerUserProfileLink strong"
+      );
+      if (!userNameElement) return;
+
+      const userName = userNameElement.textContent.trim();
+      if (userName !== "Marcel Heiniger" && userName !== "Ivo Heiniger") return;
+
+      // Check if it's a product update
+      const updateText = li.textContent;
+      if (!updateText.includes("Updated product")) return;
+
+      // Extract product name
+      const productLinkRegex = /Updated product\s+.*?"([^"]+)"/;
+      const productMatch = updateText.match(productLinkRegex);
+      if (!productMatch) return;
+
+      const productName = productMatch[1];
+
+      // Extract date
+      const dateElement = li.querySelector(".SimpleHistoryLogitem__when span");
+      const dateMatch = dateElement ? dateElement.getAttribute("title") : null;
+      const date = dateMatch ? dateMatch.split(" local time")[0].trim() : "";
+
+      // Extract edit URL
+      const editLink = li.querySelector('a[href*="post.php"]');
+      const editUrl = editLink
+        ? editLink.getAttribute("href")
+        : `Edit: ${productName}`;
+
+      // Extract content from the log item
+      const content = li.innerHTML;
+
+      const entry = {
+        productName,
+        date,
+        userName,
+        editUrl,
+        titleChange: extractTitleChange(content),
+        imageChange: extractImageChange(content),
+        descriptionChange: extractDescriptionChange(content),
+      };
+
+      entries.push(entry);
+    });
+
+    return entries;
+  };
+
+  const extractTitleChange = (content) => {
+    // Look for Title row in the table
+    if (!content.includes("<td>Title</td>")) return null;
+
+    // Extract deleted and added text from diff table
+    const deletedMatch = content.match(
+      /<span class="screen-reader-text">Deleted:\s*<\/span>([^<]*)<del>([^<]*)<\/del>/
+    );
+    const addedMatch = content.match(
+      /<span class="screen-reader-text">Added:\s*<\/span>([^<]*)<ins>([^<]*)<\/ins>/
+    );
+
+    if (deletedMatch || addedMatch) {
+      let before = "";
+      let after = "";
+
+      if (deletedMatch) {
+        before = (deletedMatch[1] + deletedMatch[2]).trim();
+      }
+
+      if (addedMatch) {
+        after = (addedMatch[1] + addedMatch[2]).trim();
+      }
+
+      if (before || after) {
+        return { before, after };
+      }
+    }
+
+    return null;
+  };
+
+  const extractImageChange = (content) => {
+    // Look for thumb_id, thumb_title, or Featured image in the table
+    const hasThumbId = content.includes("<td>thumb_id</td>");
+    const hasThumbTitle = content.includes("<td>thumb_title</td>");
+    const hasFeaturedImage = content.includes("Featured image");
+
+    if (!hasThumbId && !hasThumbTitle && !hasFeaturedImage) return null;
+
+    let before = "";
+    let after = "";
+
+    // Try to extract thumb_title change
+    if (hasThumbTitle) {
+      const thumbTitleSection = content.match(
+        /<td>thumb_title<\/td><td>[\s\S]*?<\/td>/
+      );
+      if (thumbTitleSection) {
+        const deletedMatch = thumbTitleSection[0].match(
+          /Deleted:\s*<\/span>([^<]+)/
+        );
+        const addedMatch = thumbTitleSection[0].match(
+          /Added:\s*<\/span>([^<]+)/
+        );
+
+        if (deletedMatch) before = deletedMatch[1].trim();
+        if (addedMatch) after = addedMatch[1].trim();
+      }
+    }
+
+    // Try to extract thumb_id change
+    if (!before && !after && hasThumbId) {
+      const thumbIdSection = content.match(
+        /<td>thumb_id<\/td><td>[\s\S]*?<\/td>/
+      );
+      if (thumbIdSection) {
+        const deletedMatch = thumbIdSection[0].match(
+          /Deleted:\s*<\/span>(\d+)/
+        );
+        const addedMatch = thumbIdSection[0].match(/Added:\s*<\/span>(\d+)/);
+
+        if (deletedMatch) before = `Image ID: ${deletedMatch[1]}`;
+        if (addedMatch) after = `Image ID: ${addedMatch[1]}`;
+      }
+    }
+
+    // Check for Featured image mention
+    if (!before && !after && hasFeaturedImage) {
+      before = "Image changed";
+      after = "See WordPress";
+    }
+
+    if (before || after) {
+      return { before, after };
+    }
+
+    return null;
+  };
+
+  const extractDescriptionChange = (content) => {
+    // Look for Content row in the table
+    if (!content.includes("<td>Content</td>")) return null;
+
+    const contentSection = content.match(/<td>Content<\/td><td>[\s\S]*?<\/td>/);
+    if (!contentSection) return null;
+
+    const deletedMatch = contentSection[0].match(
+      /Deleted:\s*<\/span>([^<]*?)(?=<span class="screen-reader-text">Added:|$)/s
+    );
+    const addedMatch = contentSection[0].match(
+      /Added:\s*<\/span>([^<]*?)(?=<\/td>|$)/s
+    );
+
+    if (deletedMatch || addedMatch) {
+      const before = deletedMatch
+        ? deletedMatch[1].replace(/<[^>]*>/g, "").trim()
+        : "";
+      const after = addedMatch
+        ? addedMatch[1].replace(/<[^>]*>/g, "").trim()
+        : "";
+
+      if (before || after) {
+        return { before, after };
+      }
+    }
+
+    return null;
   };
 
   const sendToGoogleSheets = async () => {
@@ -205,11 +393,12 @@ export default function WorkflowAutomationApp() {
     setError("");
 
     try {
+      // Sort by date descending (newest first)
       const sortedData = [...filteredData].sort((a, b) => {
-        const dateA = new Date(a["Date (UTC)"] || 0);
-        const dateB = new Date(b["Date (UTC)"] || 0);
-        return dateA - dateB;
+        // Dates are now in YYYY-MM-DD format, easy to sort
+        return a["Date"].localeCompare(b["Date"]); // Ascending order
       });
+
       const headers = Object.keys(sortedData[0]);
       const rows = sortedData.map((row) => {
         return headers.map((header) => {
@@ -217,14 +406,16 @@ export default function WorkflowAutomationApp() {
           return value !== undefined && value !== null ? String(value) : "";
         });
       });
+
       await fetch(googleScriptUrl, {
         method: "POST",
         mode: "no-cors",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ headers: headers, rows: rows }),
       });
+
       setStatus(
-        `✅ Successfully added ${filteredData.length} new logs to Google Sheets!`
+        `✅ Successfully added ${filteredData.length} changes to Google Sheets!`
       );
     } catch (err) {
       setError(`Failed to send to Google Sheets: ${err.message}`);
@@ -239,16 +430,34 @@ export default function WorkflowAutomationApp() {
       setError("No data to download.");
       return;
     }
+
     const sortedData = [...filteredData].sort((a, b) => {
-      const dateA = new Date(a["Date (UTC)"] || 0);
-      const dateB = new Date(b["Date (UTC)"] || 0);
-      return dateB - dateA;
+      const dateA = new Date(a["Date"] || 0);
+      const dateB = new Date(b["Date"] || 0);
+      return dateA -dateB ;
     });
-    const worksheet = XLSX.utils.json_to_sheet(sortedData);
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, "New Updates");
+
+    let csvContent = "data:text/csv;charset=utf-8,";
+    const headers = Object.keys(sortedData[0]);
+    csvContent += headers.join(",") + "\n";
+
+    sortedData.forEach((row) => {
+      const values = headers.map((header) => {
+        const value = row[header] || "";
+        return `"${String(value).replace(/"/g, '""')}"`;
+      });
+      csvContent += values.join(",") + "\n";
+    });
+
+    const encodedUri = encodeURI(csvContent);
+    const link = document.createElement("a");
+    link.setAttribute("href", encodedUri);
     const timestamp = new Date().toISOString().split("T")[0];
-    XLSX.writeFile(workbook, `new_updates_${timestamp}.xlsx`);
+    link.setAttribute("download", `product_changes_${timestamp}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+
     setStatus("File downloaded successfully!");
   };
 
@@ -263,9 +472,9 @@ export default function WorkflowAutomationApp() {
                   <FileText className="w-8 h-8" />
                 </div>
                 <div>
-                  <h1 className="text-3xl font-bold">Log Comparison Tool</h1>
+                  <h1 className="text-3xl font-bold">Product Change Tracker</h1>
                   <p className="text-blue-100 text-sm mt-1">
-                    Compare logs, remove duplicates, sync to Google Sheets
+                    Filter & sync product changes from WordPress Simple History
                   </p>
                 </div>
               </div>
@@ -280,6 +489,22 @@ export default function WorkflowAutomationApp() {
           </div>
 
           <div className="p-8">
+            <div className="mb-8 p-6 bg-gradient-to-br from-blue-50 to-indigo-50 border-2 border-blue-200 rounded-2xl">
+              <h3 className="font-bold text-gray-800 mb-3 flex items-center gap-2 text-lg">
+                <Info className="w-5 h-5 text-blue-600" />
+                Step 0: Export Logs from WordPress
+              </h3>
+              <div className="text-sm text-gray-700 space-y-2">
+                <p className="font-semibold">Export Simple History Logs:</p>
+                <ol className="list-decimal list-inside space-y-1 ml-4">
+                  <li>Go to WordPress Dashboard → Simple History</li>
+                  <li>Set date range to last 3 months</li>
+                  <li>Click Export button and save as HTML</li>
+                  <li>Upload the file below</li>
+                </ol>
+              </div>
+            </div>
+
             {showSettings && (
               <div className="mb-8 p-6 bg-gradient-to-br from-amber-50 to-orange-50 border-2 border-amber-200 rounded-2xl">
                 <h3 className="font-bold text-gray-800 mb-4 flex items-center gap-2 text-lg">
@@ -298,41 +523,65 @@ export default function WorkflowAutomationApp() {
                     className="w-full px-4 py-3 border-2 border-gray-200 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 transition-all"
                   />
                 </div>
-                <div className="text-xs text-gray-600 space-y-2 bg-white bg-opacity-50 p-4 rounded-xl">
-                  <p className="font-semibold text-sm text-gray-800">
-                    📝 Setup Instructions:
-                  </p>
-                  <ol className="list-decimal list-inside space-y-1 ml-2">
-                    <li>Open Google Sheets → Extensions → Apps Script</li>
-                    <li>Copy and paste the code below</li>
-                    <li>Deploy → New deployment → Deploy as web app</li>
-                    <li>Copy the generated URL and paste it above</li>
-                  </ol>
-                </div>
                 <details className="mt-4">
                   <summary className="cursor-pointer text-sm font-semibold text-indigo-600 hover:text-indigo-800">
                     View Apps Script Code
                   </summary>
                   <pre className="mt-3 p-4 bg-gray-900 text-green-400 rounded-xl text-xs overflow-x-auto">{`function doPost(e) {
   try {
+    const sheet = SpreadsheetApp.getActiveSpreadsheet().getActiveSheet();
     const data = JSON.parse(e.postData.contents);
-    const ss = SpreadsheetApp.getActiveSpreadsheet();
-    const sheet = ss.getSheetByName('Sheet1');
     
+    // Add headers if sheet is empty
     if (sheet.getLastRow() === 0 && data.headers) {
       sheet.appendRow(data.headers);
+      
+      // Find the "Reviewed?" column and add data validation
+      const headerRow = sheet.getRange(1, 1, 1, data.headers.length);
+      const headers = headerRow.getValues()[0];
+      const reviewedColIndex = headers.indexOf("Reviewed?") + 1;
+      
+      if (reviewedColIndex > 0) {
+        // Format the Reviewed column header
+        sheet.getRange(1, reviewedColIndex).setBackground('#f3f4f6');
+      }
     }
     
-    data.rows.forEach(row => {
-      sheet.appendRow(row);
-    });
+    // Get current last row
+    const startRow = sheet.getLastRow() + 1;
+    
+    // Add data rows
+    if (data.rows && Array.isArray(data.rows)) {
+      data.rows.forEach((row, index) => {
+        sheet.appendRow(row);
+      });
+      
+      // Add checkboxes to the Reviewed? column
+      const headerRow = sheet.getRange(1, 1, 1, sheet.getLastColumn());
+      const headers = headerRow.getValues()[0];
+      const reviewedColIndex = headers.indexOf("Reviewed?") + 1;
+      
+      if (reviewedColIndex > 0) {
+        const numRows = data.rows.length;
+        const reviewedRange = sheet.getRange(startRow, reviewedColIndex, numRows, 1);
+        reviewedRange.insertCheckboxes();
+      }
+    }
     
     return ContentService.createTextOutput(
-      JSON.stringify({ success: true, count: data.rows.length })
+      JSON.stringify({ 
+        success: true, 
+        count: data.rows ? data.rows.length : 0,
+        message: 'Data added successfully'
+      })
     ).setMimeType(ContentService.MimeType.JSON);
+    
   } catch (error) {
     return ContentService.createTextOutput(
-      JSON.stringify({ success: false, error: error.toString() })
+      JSON.stringify({ 
+        success: false, 
+        error: error.toString() 
+      })
     ).setMimeType(ContentService.MimeType.JSON);
   }
 }`}</pre>
@@ -346,10 +595,10 @@ export default function WorkflowAutomationApp() {
                   <div className="bg-indigo-100 p-1.5 rounded-lg">
                     <Upload className="w-4 h-4 text-indigo-600" />
                   </div>
-                  1. New Log File (Required)
+                  1. Latest Log (Required)
                 </label>
                 <label className="block cursor-pointer group">
-                  <div className="border-2 border-dashed border-indigo-300 rounded-2xl p-8 hover:border-indigo-500 hover:bg-indigo-50 transition-all bg-gradient-to-br from-indigo-50 from-opacity-50 to-blue-50 to-opacity-50 group-hover:shadow-lg">
+                  <div className="border-2 border-dashed border-indigo-300 rounded-2xl p-8 hover:border-indigo-500 hover:bg-indigo-50 transition-all bg-gradient-to-br from-indigo-50 to-blue-50 group-hover:shadow-lg">
                     <div className="flex flex-col items-center justify-center gap-3">
                       <div className="bg-indigo-100 p-4 rounded-full group-hover:scale-110 transition-transform">
                         <FileText className="w-8 h-8 text-indigo-600" />
@@ -357,16 +606,16 @@ export default function WorkflowAutomationApp() {
                       <span className="text-gray-700 font-medium text-center">
                         {newLogFile
                           ? newLogFile.name
-                          : "Click to select new log file"}
+                          : "Click to select latest log"}
                       </span>
                       <span className="text-xs text-gray-500">
-                        XLSX, XLS, CSV
+                        3-month HTML log
                       </span>
                     </div>
                   </div>
                   <input
                     type="file"
-                    accept=".xlsx,.xls,.csv"
+                    accept=".html,.htm"
                     onChange={handleNewLogUpload}
                     className="hidden"
                   />
@@ -378,10 +627,10 @@ export default function WorkflowAutomationApp() {
                   <div className="bg-green-100 p-1.5 rounded-lg">
                     <Database className="w-4 h-4 text-green-600" />
                   </div>
-                  2. Existing Log (Optional)
+                  2. Previous Log (Optional)
                 </label>
                 <label className="block cursor-pointer group">
-                  <div className="border-2 border-dashed border-gray-300 rounded-2xl p-8 hover:border-green-500 hover:bg-green-50 transition-all bg-gradient-to-br from-gray-50 to-green-50 to-opacity-30 group-hover:shadow-lg">
+                  <div className="border-2 border-dashed border-gray-300 rounded-2xl p-8 hover:border-green-500 hover:bg-green-50 transition-all bg-gradient-to-br from-gray-50 to-green-50 group-hover:shadow-lg">
                     <div className="flex flex-col items-center justify-center gap-3">
                       <div className="bg-gray-200 p-4 rounded-full group-hover:scale-110 transition-transform group-hover:bg-green-100">
                         <Database className="w-8 h-8 text-gray-500 group-hover:text-green-600" />
@@ -389,16 +638,16 @@ export default function WorkflowAutomationApp() {
                       <span className="text-gray-600 font-medium text-center">
                         {existingLogFile
                           ? existingLogFile.name
-                          : "Click to select existing log"}
+                          : "For duplicate removal"}
                       </span>
                       <span className="text-xs text-gray-500">
-                        For duplicate removal
+                        Skip on first use
                       </span>
                     </div>
                   </div>
                   <input
                     type="file"
-                    accept=".xlsx,.xls,.csv"
+                    accept=".html,.htm"
                     onChange={handleExistingLogUpload}
                     className="hidden"
                   />
@@ -411,7 +660,7 @@ export default function WorkflowAutomationApp() {
                 <div className="bg-purple-100 p-1.5 rounded-lg">
                   <Filter className="w-4 h-4 text-purple-600" />
                 </div>
-                3. Compare & Filter
+                3. Extract & Filter Changes
               </label>
               <button
                 onClick={processWorkflow}
@@ -426,9 +675,7 @@ export default function WorkflowAutomationApp() {
                 ) : (
                   <>
                     <CheckCircle className="w-6 h-6" />
-                    {existingLogFile
-                      ? "Start Comparison & Filtering"
-                      : "Start Filtering"}
+                    {existingLogFile ? "Compare & Filter" : "Extract Changes"}
                   </>
                 )}
               </button>
@@ -439,21 +686,21 @@ export default function WorkflowAutomationApp() {
                 <h3 className="font-bold text-indigo-900 mb-4 text-lg">
                   Processing Results
                 </h3>
-                <div className="grid grid-cols-3 gap-6">
+                <div className="grid grid-cols-3 gap-4">
                   <div className="text-center bg-white bg-opacity-70 rounded-xl p-4">
                     <p className="text-3xl font-bold text-gray-800 mb-1">
                       {stats.total}
                     </p>
                     <p className="text-xs text-gray-600 font-medium">
-                      Total Filtered
+                      Total Updates
                     </p>
                   </div>
                   <div className="text-center bg-white bg-opacity-70 rounded-xl p-4">
-                    <p className="text-3xl font-bold text-orange-600 mb-1">
-                      {stats.existing}
+                    <p className="text-3xl font-bold text-blue-600 mb-1">
+                      {stats.filtered}
                     </p>
                     <p className="text-xs text-gray-600 font-medium">
-                      Existing Logs
+                      Filtered Changes
                     </p>
                   </div>
                   <div className="text-center bg-white bg-opacity-70 rounded-xl p-4">
@@ -461,7 +708,7 @@ export default function WorkflowAutomationApp() {
                       {stats.new}
                     </p>
                     <p className="text-xs text-gray-600 font-medium">
-                      New Logs
+                      New to Sync
                     </p>
                   </div>
                 </div>
@@ -489,7 +736,7 @@ export default function WorkflowAutomationApp() {
                     <div className="bg-green-100 p-1.5 rounded-lg">
                       <Send className="w-4 h-4 text-green-600" />
                     </div>
-                    4. Save Results
+                    4. Sync to Google Sheets
                   </label>
                   <div className="grid md:grid-cols-2 gap-4">
                     <button
@@ -514,11 +761,11 @@ export default function WorkflowAutomationApp() {
                       className="bg-gradient-to-r from-green-600 to-emerald-600 text-white py-4 px-6 rounded-2xl font-semibold hover:from-green-700 hover:to-emerald-700 transition-all flex items-center justify-center gap-3 shadow-lg hover:shadow-xl"
                     >
                       <Download className="w-5 h-5" />
-                      Download Excel
+                      Download CSV
                     </button>
                   </div>
                   <p className="text-xs text-gray-500 text-center font-medium bg-gray-50 py-2 rounded-xl">
-                    {filteredData.length} new items ready
+                    {filteredData.length} new changes ready
                   </p>
                 </div>
 
@@ -527,20 +774,20 @@ export default function WorkflowAutomationApp() {
                     <div className="bg-indigo-100 p-2 rounded-lg">
                       <FileText className="w-5 h-5 text-indigo-600" />
                     </div>
-                    New Logs Preview
+                    Changes Preview
                   </h3>
                   <div className="overflow-hidden border-2 border-gray-200 rounded-2xl shadow-lg">
-                    <div className="overflow-x-auto max-h-96 overflow-y-auto">
+                    <div className="overflow-x-auto max-h-96">
                       <table className="min-w-full divide-y divide-gray-200">
                         <thead className="bg-gradient-to-r from-gray-50 to-gray-100 sticky top-0">
                           <tr>
-                            <th className="px-6 py-4 text-left text-xs font-bold text-gray-600 uppercase tracking-wider border-r border-gray-200">
+                            <th className="px-4 py-3 text-left text-xs font-bold text-gray-600 uppercase">
                               #
                             </th>
                             {Object.keys(filteredData[0]).map((key) => (
                               <th
                                 key={key}
-                                className="px-6 py-4 text-left text-xs font-bold text-gray-600 uppercase tracking-wider whitespace-nowrap border-r border-gray-200 last:border-r-0"
+                                className="px-4 py-3 text-left text-xs font-bold text-gray-600 uppercase whitespace-nowrap"
                               >
                                 {key}
                               </th>
@@ -549,17 +796,14 @@ export default function WorkflowAutomationApp() {
                         </thead>
                         <tbody className="bg-white divide-y divide-gray-200">
                           {filteredData.map((row, idx) => (
-                            <tr
-                              key={idx}
-                              className="hover:bg-blue-50 transition-colors"
-                            >
-                              <td className="px-6 py-4 text-sm text-gray-500 font-bold border-r border-gray-200">
+                            <tr key={idx} className="hover:bg-blue-50">
+                              <td className="px-4 py-3 text-sm text-gray-500 font-bold">
                                 {idx + 1}
                               </td>
                               {Object.values(row).map((val, i) => (
                                 <td
                                   key={i}
-                                  className="px-6 py-4 text-sm text-gray-900 border-r border-gray-200 last:border-r-0"
+                                  className="px-4 py-3 text-sm text-gray-900"
                                 >
                                   {String(val)}
                                 </td>
@@ -576,38 +820,23 @@ export default function WorkflowAutomationApp() {
 
             <div className="mt-8 p-6 bg-gradient-to-br from-gray-50 to-slate-50 rounded-2xl border-2 border-gray-200">
               <h3 className="font-bold text-gray-800 mb-3 text-lg">
-                How to Use:
+                Workflow Summary:
               </h3>
               <ol className="text-sm text-gray-700 space-y-2 list-decimal list-inside">
-                <li className="pl-2">
-                  Click Settings to enter Google Apps Script URL (one-time
-                  setup)
+                <li>Export 3-month log from WordPress Simple History</li>
+                <li>
+                  Upload latest log (required) and previous log (optional)
                 </li>
-                <li className="pl-2">
-                  Upload new Simple History log downloaded from WordPress
+                <li>
+                  Click Extract/Compare to filter title, image, description
+                  changes
                 </li>
-                <li className="pl-2">
-                  (Optional) Upload existing spreadsheet to remove duplicates
-                </li>
-                <li className="pl-2">
-                  Click "Start Comparison & Filtering" button
-                </li>
-                <li className="pl-2">
-                  Use "Add to Google Sheets" for auto-upload or download Excel
-                  file
-                </li>
+                <li>Sync filtered results to Google Sheets</li>
               </ol>
-              <div className="mt-4 pt-4 border-t border-gray-300">
-                <p className="text-xs text-gray-600">
-                  <span className="font-semibold">Filter criteria:</span> Column
-                  H = "MHeiniger" or "IHeiniger" / Column K contains "Updated
-                  product"
-                </p>
-                <p className="text-xs text-gray-600 mt-1">
-                  <span className="font-semibold">Duplicate check:</span>{" "}
-                  Timestamp (Column A) + Action (Column K) combination
-                </p>
-              </div>
+              <p className="text-xs text-gray-600 mt-3">
+                <span className="font-semibold">Filters:</span> Only changes by
+                MHeiniger/IHeiniger for Title, Image, or Description
+              </p>
             </div>
           </div>
         </div>
