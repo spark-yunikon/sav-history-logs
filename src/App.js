@@ -210,13 +210,34 @@ export default function ProductChangeTracker() {
 
     logItems.forEach((li) => {
       // Extract user name
-      const userNameElement = li.querySelector(
-        ".SimpleHistoryLogitem__headerUserProfileLink strong"
-      );
-      if (!userNameElement) return;
+      // const userNameElement = li.querySelector(
+      //   ".SimpleHistoryLogitem__headerUserProfileLink strong"
+      // );
+      // if (!userNameElement) return;
 
-      const userName = userNameElement.textContent.trim();
-      if (userName !== "Marcel Heiniger" && userName !== "Ivo Heiniger") return;
+      // const userName = userNameElement.textContent.trim();
+      // if (
+      //   userName !== "Marcel Heiniger" &&
+      //   userName !== "Isabelle Heiniger" &&
+      //   userName !== "Robert Schlag"
+      // )
+      //   return;
+
+      // Extract user email
+      const emailElement = li.querySelector(
+        ".SimpleHistoryLogitem__headerUserProfileLink .SimpleHistoryLogitem__headerEmail"
+      );
+      if (!emailElement) return;
+      const userEmail = emailElement.textContent.trim();
+
+      // Filter by email instead of name
+      const allowedEmails = [
+        "shop@savinis.ch",
+        "marcel.heiniger@savinis.ch",
+        "isabelle.heiniger@savinis.ch",
+      ];
+
+      if (!allowedEmails.includes(userEmail)) return;
 
       // Check if it's a product update
       const updateText = li.textContent;
@@ -246,7 +267,7 @@ export default function ProductChangeTracker() {
       const entry = {
         productName,
         date,
-        userName,
+        userEmail,
         editUrl,
         titleChange: extractTitleChange(content),
         imageChange: extractImageChange(content),
@@ -434,7 +455,7 @@ export default function ProductChangeTracker() {
     const sortedData = [...filteredData].sort((a, b) => {
       const dateA = new Date(a["Date"] || 0);
       const dateB = new Date(b["Date"] || 0);
-      return dateA -dateB ;
+      return dateA - dateB;
     });
 
     let csvContent = "data:text/csv;charset=utf-8,";
